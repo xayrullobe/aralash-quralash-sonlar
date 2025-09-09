@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Boshqotirma — Sliding Puzzle (Tailwind + HTML)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Pastel hover va focus effektlari uchun mayin o‘tishlar */
+    .tile {
+      transition: transform 120ms ease, background-color 120ms ease, color 120ms ease;
+      user-select: none;
+    }
+    .tile:active {
+      transform: scale(0.98);
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-100 text-slate-800">
+  <div class="max-w-3xl mx-auto p-6">
+    <!-- Sarlavha -->
+    <header class="mb-6">
+      <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight">
+        Boshqotirma — Sliding Puzzle
+      </h1>
+      <p class="text-slate-600 mt-1">
+        Bo‘sh katak yonidagi plitkani bosing. Tartibni 1 dan oxirigacha keltiring.
+      </p>
+    </header>
+
+    <!-- Panel: Qiyinlik, tugmalar, statistikalar -->
+    <section class="mb-4 flex flex-col sm:flex-row gap-3 sm:items-end sm:justify-between">
+      <div class="flex items-center gap-3">
+        <label for="difficulty" class="text-sm font-medium text-slate-700">Qiyinlik:</label>
+        <select id="difficulty" class="px-3 py-2 rounded-md border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+          <option value="3">3 × 3 (oson)</option>
+          <option value="4" selected>4 × 4 (o‘rta)</option>
+          <option value="5">5 × 5 (qiyin)</option>
+        </select>
+        <button id="newGame" class="px-3 py-2 rounded-md bg-indigo-600 text-white text-sm hover:bg-indigo-700">
+          Yangi o‘yin
+        </button>
+        <button id="restart" class="px-3 py-2 rounded-md bg-slate-700 text-white text-sm hover:bg-slate-800">
+          Qayta aralashtir
+        </button>
+      </div>
+
+      <div class="flex items-center gap-5">
+        <div class="text-sm">
+          <span class="font-semibold">Harakatlar:</span>
+          <span id="moves" class="tabular-nums">0</span>
+        </div>
+        <div class="text-sm">
+          <span class="font-semibold">Vaqt:</span>
+          <span id="time" class="tabular-nums">00:00</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- O‘yin konteyneri -->
+    <main>
+      <div id="boardWrapper" class="bg-white rounded-xl shadow p-4">
+        <div id="board"
+             class="grid gap-2 sm:gap-3"
+             aria-label="Sliding puzzle board">
+          <!-- Plitkalar JavaScript orqali qo‘shiladi -->
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- G‘alaba modal -->
+  <div id="winModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 text-center">
+      <h2 class="text-xl font-semibold">Ajoyib! Yechdingiz 🎉</h2>
+      <p class="text-slate-600 mt-1">
+        <span class="font-medium">Harakatlar:</span> <span id="winMoves">0</span> — 
+        <span class="font-medium">Vaqt:</span> <span id="winTime">00:00</span>
+      </p>
+      <div class="mt-5 flex gap-2 justify-center">
+        <button id="closeWin" class="px-4 py-2 rounded-md bg-slate-700 text-white hover:bg-slate-800">Yopish</button>
+        <button id="playAgain" class="px-4 py-2 rounded-md bg-indigo-600 text-white hover:bg-indigo-700">Yana o‘ynash</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --- Holat ---
+    let size = 4;                 // default 4x4
+    let tiles = [];               // 1..(n*n-1) va 0 (bo‘sh)
+    let moves = 0;
+    let seconds = 0;
+    let timerId = null;
+    let lastStartState = null;    // qayta aralashtirish uchun saqlanadi
+
+    // --- DOM ---
+    const board = document.getElementById('board');
+    const difficulty = document.getElementById('difficulty');
+    const newGameBtn = document.getElementById('newGame');
+    const restartBtn = document.getElementById('restart');
+    const movesEl = document.getElementById('moves');
+    const timeEl = document.getElementById('time');
+    const winModal = document.getElementById('winModal');
+    const winMoves = document.getElementById('winMoves');
+    const winTime = document.getElementById('winTime');
+    const closeWin = document.getElementById('closeWin');
+    const playAgain = document.getElementById('playAgain');
+
+    // --- Util: vaqt formatlash ---
+    function fmtTime(s) {
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+    }
+
+    // --- Util: grid klassini moslash ---
+    function applyGridTemplate(n) {
+      board.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    }
+
+    // --- Util: aralashtirish ---
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    }
+
+    // --- Solvability tekshiruvi (15-puzzle qoidasiga ko‘ra) ---
+    function isSolvable(seq, n) {
+      // Inversions hisoblash (0 bo‘sh katakni e’tiborga olmaymiz)
+      const arr = seq.filter(x => x !== 0);
+      let inv = 0;
+      for (let i = 0; i < arr.length; i++) {
+        for (let j = i + 1; j < arr.length; j++) {
+          if (arr[i] > arr[j]) inv++;
+        }
+      }
+      if (n % 2 === 1) {
+        // N toq bo‘lsa: inversiyalar soni juft bo‘lishi kerak
+        return inv % 2 === 0;
+      } else {
+        // N juft bo‘lsa: bo‘sh katakning pastdan sanaladigan qatori
+        const blankIndex = seq.indexOf(0);
+        const rowFromTop = Math.floor(blankIndex / n);
+        const rowFromBottom = n - rowFromTop;
+        // Qoidalar:
+        // - blank pastdan toq qatorda bo‘lsa, inversiyalar juft bo‘lishi kerak
+        // - blank pastdan juft qatorda bo‘lsa, inversiyalar toq bo‘lishi kerak
+        const blankOddFromBottom = rowFromBottom % 2 === 1;
+        return blankOddFromBottom ? (inv % 2 === 0) : (inv % 2 === 1);
+      }
+    }
+
+    // --- Yangi yechiladigan taqsimot yaratish ---
+    function newSolvableState(n) {
+      const seq = Array.from({ length: n * n }, (_, i) => i);
+      do {
+        shuffle(seq);
+      } while (!isSolvable(seq, n) || isSolvedSeq(seq));
+      return seq;
+    }
+
+    // --- Yechilganini tekshirish ---
+    function isSolvedSeq(seq) {
+      for (let i = 0; i < seq.length - 1; i++) {
+        if (seq[i] !== i + 1) return false;
+      }
+      return seq[seq.length - 1] === 0;
+    }
+
+    // --- Taxta chizish ---
+    function render() {
+      board.innerHTML = '';
+      applyGridTemplate(size);
+
+      tiles.forEach((val, idx) => {
+        const tile = document.createElement('button');
+        tile.className = [
+          'tile',
+          'aspect-square w-full rounded-lg',
+          'flex items-center justify-center',
+          'text-base sm:text-lg font-semibold',
+          'border',
+          val === 0
+            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-default'
+            : 'bg-white border-slate-300 hover:bg-indigo-50 hover:text-indigo-700'
+        ].join(' ');
+
+        tile.setAttribute('data-idx', idx);
+        tile.disabled = val === 0;
+        tile.textContent = val === 0 ? '' : val;
+        tile.addEventListener('click', onTileClick);
+        board.appendChild(tile);
+      });
+    }
+
+    // --- Indeks yordamchilari ---
+    function idxToRC(idx) {
+      return { r: Math.floor(idx / size), c: idx % size };
+    }
+    function rcToIdx(r, c) {
+      return r * size + c;
+    }
+
+    // --- Qo‘shni (bo‘shga tutash) tekshiruvi ---
+    function isAdjacentToBlank(idx) {
+      const blank = tiles.indexOf(0);
+      const { r: r1, c: c1 } = idxToRC(idx);
+      const { r: r2, c: c2 } = idxToRC(blank);
+      return (Math.abs(r1 - r2) + Math.abs(c1 - c2)) === 1;
+    }
+
+    // --- Plitka bosilganda ---
+    function onTileClick(e) {
+      const idx = Number(e.currentTarget.getAttribute('data-idx'));
+      if (!isAdjacentToBlank(idx)) return;
+
+      const blank = tiles.indexOf(0);
+      [tiles[idx], tiles[blank]] = [tiles[blank], tiles[idx]];
+      moves++;
+      movesEl.textContent = moves;
+      render();
+
+      if (isSolvedSeq(tiles)) {
+        stopTimer();
+        showWin();
+      }
+    }
+
+    // --- Taymer ---
+    function startTimer() {
+      stopTimer();
+      timerId = setInterval(() => {
+        seconds++;
+        timeEl.textContent = fmtTime(seconds);
+      }, 1000);
+    }
+    function stopTimer() {
+      if (timerId) clearInterval(timerId);
+      timerId = null;
+    }
+    function resetStats() {
+      moves = 0;
+      seconds = 0;
+      movesEl.textContent = '0';
+      timeEl.textContent = '00:00';
+    }
+
+    // --- O‘yin boshlash ---
+    function startGame(n) {
+      size = n;
+      tiles = newSolvableState(size);
+      lastStartState = tiles.slice();
+      resetStats();
+      render();
+      startTimer();
+    }
+
+    // --- Qayta aralashtirish (joriy qiyinlik) ---
+    function restartGame() {
+      tiles = newSolvableState(size);
+      lastStartState = tiles.slice();
+      resetStats();
+      render();
+      startTimer();
+    }
+
+    // --- G‘alaba modal boshqaruvi ---
+    function showWin() {
+      winMoves.textContent = moves;
+      winTime.textContent = fmtTime(seconds);
+      winModal.classList.remove('hidden');
+      winModal.classList.add('flex');
+    }
+    function hideWin() {
+      winModal.classList.add('hidden');
+      winModal.classList.remove('flex');
+    }
+
+    // --- Eventlar ---
+    difficulty.addEventListener('change', () => {
+      const n = Number(difficulty.value);
+      startGame(n);
+    });
+    newGameBtn.addEventListener('click', () => startGame(Number(difficulty.value)));
+    restartBtn.addEventListener('click', restartGame);
+    closeWin.addEventListener('click', hideWin);
+    playAgain.addEventListener('click', () => {
+      hideWin();
+      restartGame();
+    });
+
+    // Klaviatura yordamida ham harakat (fokus bo‘lmasa ham ishlaydi)
+    window.addEventListener('keydown', (e) => {
+      const blank = tiles.indexOf(0);
+      const { r, c } = idxToRC(blank);
+      let target = null;
+
+      if (e.key === 'ArrowUp' && r < size - 1) target = rcToIdx(r + 1, c);
+      if (e.key === 'ArrowDown' && r > 0)      target = rcToIdx(r - 1, c);
+      if (e.key === 'ArrowLeft' && c < size - 1) target = rcToIdx(r, c + 1);
+      if (e.key === 'ArrowRight' && c > 0)       target = rcToIdx(r, c - 1);
+
+      if (target != null) {
+        [tiles[target], tiles[blank]] = [tiles[blank], tiles[target]];
+        moves++;
+        movesEl.textContent = moves;
+        render();
+        if (isSolvedSeq(tiles)) {
+          stopTimer();
+          showWin();
+        }
+      }
+    });
+
+    // Dastlabki start
+    startGame(size);
+  </script>
+</body>
+</html>
